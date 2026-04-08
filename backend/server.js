@@ -1,7 +1,6 @@
 require("dotenv").config();
 
 const express = require("express");
-const Stripe = require("stripe");
 
 // ✅ RIGHT HERE
 const stripe = require('stripe')(process.env.STRIPE_SECRET);
@@ -18,12 +17,12 @@ app.use((req, res, next) => {
 });
 
 
-app.post('/add-coins', (req, res) => {
+app.post('/add-money', (req, res) => {
   const { userId, amount } = req.body;
 
-  db.query(
-    'INSERT INTO users (userId, coins) VALUES (?, ?) ON DUPLICATE KEY UPDATE coins = coins + ?',
-    [userId, amount, amount],
+ db.query(
+  'INSERT INTO balances (user_id, wallet) VALUES (?, ?) ON DUPLICATE KEY UPDATE wallet = wallet + ?',
+  [userId, amount, amount],
     (err) => {
       if (err) {
         console.error(err);
@@ -37,11 +36,11 @@ app.post('/add-coins', (req, res) => {
 const mysql = require('mysql2');
 
 const db = mysql.createConnection({
-  host: 'localhost',
-  user: 'root',
-  password: 'ballsack123', // your password
-  database: 'botty',
-  port: 3307 // IMPORTANT (because of XAMPP conflict)
+  host: '127.0.0.1',
+user: 'botuser',
+password: 'ballsack123',
+database: 'botty',
+port: 3306
 });
 
 db.connect(err => {
@@ -49,33 +48,9 @@ db.connect(err => {
   else console.log('✅ Backend MySQL connected');
 });
 
-app.get('/balance/:userId', (req, res) => {
-  const userId = req.params.userId;
 
-  db.query(
-    'SELECT wallet, bank FROM users WHERE userId = ?',
-    [userId],
-    (err, results) => {
-      if (err) return res.status(500).json({ error: err });
 
-      if (results.length === 0) {
-        db.query(
-          'INSERT INTO users (userId, wallet, bank) VALUES (?, 0, 0)',
-          [userId]
-        );
-
-        return res.json({ wallet: 0, bank: 0 });
-      }
-
-      res.json({
-        wallet: results[0].wallet || 0,
-        bank: results[0].bank || 0
-      });
-    }
-  );
-});
-
-// economy actions to db
+//
 
 app.post('/add-money', (req, res) => {
   const { userId, amount } = req.body;
@@ -90,30 +65,49 @@ app.post('/add-money', (req, res) => {
   );
 });
 
-app.post('/deposit', (req, res) => {
-  const { userId, amount } = req.body;
+app.post('/deposit', async (req, res) => {
+  try {
+    const { userId, amount } = req.body;
 
-  db.query(
-    'UPDATE users SET wallet = wallet - ?, bank = bank + ? WHERE userId = ? AND wallet >= ?',
-    [amount, amount, userId, amount],
-    (err, result) => {
-      if (err) return res.status(500).json({ error: err });
+    const [rows] = await db.promise().query(
+      'SELECT wallet, bank FROM balances WHERE user_id = ?',
+      [userId]
+    );
 
-      if (result.affectedRows === 0) {
-        return res.json({ success: false });
-      }
-
-      res.json({ success: true });
+    if (!rows.length) {
+      return res.json({ success: false });
     }
-  );
+
+    if (rows[0].wallet < amount) {
+      return res.json({ success: false });
+    }
+
+    //  remove from wallet
+    await db.promise().query(
+      'UPDATE balances SET wallet = wallet + ? WHERE user_id = ?',
+      [amount, userId]
+    );
+
+    //  add to bank
+    await db.promise().query(
+   'UPDATE balances SET wallet = wallet + ? WHERE user_id = ?'
+      [amount, userId]
+    );
+
+    return res.json({ success: true });
+
+  } catch (err) {
+    console.error("DEPOSIT ERROR:", err);
+    return res.status(500).json({ success: false });
+  }
 });
 
 app.post('/withdraw', (req, res) => {
   const { userId, amount } = req.body;
 
   db.query(
-    'UPDATE users SET bank = bank - ?, wallet = wallet + ? WHERE userId = ? AND bank >= ?',
-    [amount, amount, userId, amount],
+    'UPDATE balances SET wallet = wallet + ? WHERE user_id = ?',
+   [amount, amount, userId, amount],
     (err, result) => {
       if (err) return res.status(500).json({ error: err });
 
@@ -244,4 +238,34 @@ app.get('/', (req, res) => {
 const PORT = process.env.PORT || 3002;
 app.listen(PORT, () => {
   console.log(`✅ Backend running on port ${PORT}`);
+});
+//
+
+app.get('/balance/:id', async (req, res) => {
+  try {
+    const userId = req.params.id;
+
+    const [rows] = await db.promise().query(
+      'SELECT wallet, bank FROM balances WHERE user_id = ?',
+      [userId]
+    );
+
+    if (rows.length === 0) {
+      await db.promise().query(
+        'INSERT INTO balances (user_id, wallet, bank) VALUES (?, 1000, 0)',
+        [userId]
+      );
+
+      return res.json({ wallet: 1000, bank: 0 });
+    }
+
+    return res.json({
+      wallet: rows[0].wallet || 0,
+      bank: rows[0].bank || 0
+    });
+
+  } catch (err) {
+    console.error("BALANCE ERROR:", err);
+    return res.status(500).json({ error: "Internal server error" });
+  }
 });
